@@ -10,8 +10,7 @@ same version.
 Usage (from a game module lifecycle.py):
     from extensions.xna import install, present, XnaError
 
-    if not present(server_dir):
-        install(server_dir)          # raises XnaError(code, message) on failure
+    install(server_dir)              # also completes older installations before launch
 
 Why not ``msiexec /a``: modules that are not in the signed catalog run in a Windows AppContainer,
 which cannot reach the Windows Installer service (error 1601). The MSI (an OLE compound file holding
@@ -24,7 +23,9 @@ import hashlib
 import http.client
 import os
 import struct
+import subprocess
 import tempfile
+import uuid
 import zlib
 from pathlib import Path
 
@@ -41,9 +42,8 @@ VERSION = "4.0-refresh"
 MSI_URL = "https://download.microsoft.com/download/5/3/a/53a804c8-ec78-43cd-a0f0-2fb4d45603d3/xnafx40_redist.msi"
 MSI_SHA256 = "2b03c130c4bb5f106b9619bea8150201f7e982709cfe9a0cc8bde75ff0a83b27"
 
-# (cabinet entry in the MSI, file name, SHA-256). The four assemblies a server references and their
-# native dependencies. Measured: a folder with only these files starts the Terraria Windows server.
-FILES = (
+# (cabinet entry in the MSI, file name, SHA-256).
+FRAMEWORK_FILES = (
     ("Microsoft_Xna_Framework_dll_GAC", "Microsoft.Xna.Framework.dll",
      "38e7093f52d7474bbc6256906519781a1210d7da50a1c667b52716fcf49ca130"),
     ("Microsoft_Xna_Framework_Game_dll_GAC", "Microsoft.Xna.Framework.Game.dll",
@@ -59,6 +59,14 @@ FILES = (
     ("F_CENTRAL_msvcp100_x86.DF495DFD_79F6_34DF_BB1E_E58DB5BDCF2C", "msvcp100.dll",
      "a3ba6421991241bea9c8334b62c3088f8f131ab906c3cc52113945d05016a35f"),
 )
+# XNA loads these x86 libraries even on a headless server. Each is in a separate LZX cabinet.
+DIRECTX_FILES = (
+    ("MAR09_DXRedist_D3DX9_File", "d3dx9_41.dll",
+     "6ac4df203af419d3f3b7d9a99e14a3490ea3ad307c474bfe36baea642b1421f6"),
+    ("DXRedist_X3DAudio_File", "X3DAudio1_7.dll",
+     "288c701bdedf1d45c63dd0b7d424a752f8819f90feb5088c582f76bc98970ba3"),
+)
+FILES = FRAMEWORK_FILES + DIRECTX_FILES
 
 
 class XnaError(Exception):
@@ -91,9 +99,9 @@ def _matches(path: Path, digest: str) -> bool:
 
 
 def present(target_dir) -> bool:
-    """``target_dir`` has every pinned file with the pinned contents"""
+    """Check the base framework. A server installed before 0.1.6 gains DirectX at launch."""
     target = Path(target_dir)
-    return all(_matches(target / name, digest) for _, name, digest in FILES)
+    return all(_matches(target / name, digest) for _, name, digest in FRAMEWORK_FILES)
 
 
 def _cache_dir() -> Path:
@@ -167,11 +175,44 @@ def _cab_files(cab: bytes) -> dict[str, bytes]:
     return files
 
 
-def files_from_msi(data: bytes) -> dict[str, bytes]:
+def _directx_files(files: dict[str, bytes], work_dir: Path) -> dict[str, bytes]:
+    """Use Windows' cabinet reader for LZX. No Windows Installer service or system installation."""
+    import ctypes
+
+    system = ctypes.create_unicode_buffer(260)
+    if not 0 < ctypes.WinDLL("kernel32").GetSystemDirectoryW(system, len(system)) < len(system):
+        raise OSError("GetSystemDirectoryW")
+    expand = Path(system.value) / "expand.exe"
+    # Inherit the server folder permissions (mkdtemp restricts them on Windows with Python 3.13).
+    scratch = work_dir / (".xna-" + uuid.uuid4().hex)
+    scratch.mkdir()
+    cab = scratch / "runtime.cab"
+    result = {}
+    try:
+        for key, name, _ in DIRECTX_FILES:
+            cab.write_bytes(files[key])
+            subprocess.run([expand, cab, "-F:" + name, scratch], cwd=scratch, check=True, timeout=30,
+                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           creationflags=subprocess.CREATE_NO_WINDOW)
+            result[name] = (scratch / name).read_bytes()
+        return result
+    finally:
+        cab.unlink(missing_ok=True)
+        for _, name, _ in DIRECTX_FILES:
+            (scratch / name).unlink(missing_ok=True)
+        scratch.rmdir()
+
+
+def files_from_msi(data: bytes, work_dir: Path) -> dict[str, bytes]:
     """{file name: bytes} of FILES taken out of the MSI"""
     try:
         files = _cab_files(_msi_cabinet(data))
-        return {name: files[key] for key, name, _ in FILES}
+        result = {name: files[key] for key, name, _ in FRAMEWORK_FILES}
+        result.update(_directx_files(files, work_dir))
+        return result
+    except (OSError, subprocess.SubprocessError) as e:
+        reason = _reason(e) if isinstance(e, OSError) else type(e).__name__
+        raise XnaError("bad_installer", i18n.t("errors.bad_installer", error=reason)) from None
     except (ValueError, struct.error, KeyError, IndexError, zlib.error) as e:
         raise XnaError("bad_installer", i18n.t("errors.bad_installer", error=repr(e))) from None
 
@@ -203,7 +244,7 @@ def _fetch(work_dir: Path) -> dict[str, bytes]:
             os.remove(msi)
         except OSError:
             pass
-    files = files_from_msi(data)
+    files = files_from_msi(data, work_dir)
     for _, name, digest in FILES:
         if _sha256(files[name]) != digest:
             raise XnaError("checksum_mismatch", i18n.t("errors.file_mismatch", name=name))
@@ -213,12 +254,17 @@ def _fetch(work_dir: Path) -> dict[str, bytes]:
 def install(target_dir) -> list[str]:
     """Put every pinned file in ``target_dir`` and return their names. Files already there with the pinned
     contents are kept. Uses the verified cache when it is complete, otherwise downloads once."""
-    target = Path(target_dir)
+    target = Path(target_dir).absolute()
+    missing = {name: digest for _, name, digest in FILES if not _matches(target / name, digest)}
+    names = [name for _, name, _ in FILES]
+    if not missing:
+        return names
     cache = _cache_dir()
-    files: dict[str, bytes] = {}
-    if all(_matches(cache / name, digest) for _, name, digest in FILES):
-        files = {name: (cache / name).read_bytes() for _, name, _ in FILES}
-    else:
+    try:
+        files = {name: (cache / name).read_bytes() for name in missing}
+    except OSError:
+        files = {}
+    if not files or any(_sha256(data) != missing[name] for name, data in files.items()):
         files = _fetch(target)
         try:
             cache.mkdir(parents=True, exist_ok=True)
@@ -227,9 +273,8 @@ def install(target_dir) -> list[str]:
         except OSError:
             pass  # the cache only saves a download next time
     try:
-        for _, name, digest in FILES:
-            if not _matches(target / name, digest):
-                atomic_write(target / name, files[name])
+        for name in missing:
+            atomic_write(target / name, files[name])
     except OSError as e:
         raise XnaError("write_failed", i18n.t("errors.write_failed", error=_reason(e))) from None
-    return [name for _, name, _ in FILES]
+    return names
