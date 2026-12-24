@@ -415,6 +415,49 @@ def test_parse_unclosed_option_line_is_unreadable(tmp_path, line):
     assert parse_option_settings(str(ini), "[/Script/X.Y]") == {}
 
 
+@pytest.mark.parametrize("value", [
+    '(ServerName="old",',
+    '(ServerName="old",Lost)',
+    '(ServerName="old"Port=1)',
+    '(Port=1 Name="old")',
+    '(Port=1 MaxPlayers=10)',
+    '(ServerName="old",ServerName="other")',
+    '(ServerName="old")truncated',
+    '(Port=1)\nOptionSettings=(Port=2)',
+])
+def test_damaged_or_ambiguous_settings_are_never_partially_rewritten(tmp_path, value):
+    from extensions import ue4_ini
+    ini = tmp_path / "Game.ini"
+    original = f"{PAL}\nOptionSettings={value}\n".encode()
+    ini.write_bytes(original)
+    assert parse_option_settings(ini, PAL) == {}
+    with pytest.raises(ValueError):
+        ue4_ini.read_option_settings(ini, PAL)
+    assert not write_option_settings(ini, {"Port": 42}, PAL)
+    assert ini.read_bytes() == original
+
+
+def test_settings_with_spaces_and_nested_values_keep_other_sections_intact(tmp_path):
+    ini = tmp_path / "Game.ini"
+    old = '[Other]\r\nOptionSettings=(Bad\n'
+    tail = '\r\n[Last]\nName=Coin'
+    ini.write_bytes((old + PAL + '\r\n  OptionSettings = (Name = "a,b" ,List = (A,B), Port = 1)' + tail).encode())
+    props = parse_option_settings(ini, PAL)
+    assert props == {"Name": "a,b", "List": "(A,B)", "Port": "1"}
+    assert write_option_settings(ini, {**props, "Port": 2}, PAL)
+    assert parse_option_settings(ini, PAL) == {**props, "Port": "2"}
+    saved = ini.read_bytes().decode()
+    assert saved.startswith(old + PAL) and saved.endswith(tail) and saved.count("OptionSettings") == 2
+
+
+def test_a_truncated_unicode_file_is_not_treated_as_an_empty_section(tmp_path):
+    ini = tmp_path / "Game.ini"
+    original = (PAL + '\nOptionSettings=(Port=1)').encode("utf-16")[:-1]
+    ini.write_bytes(original)
+    assert not write_option_settings(ini, {"Port": 42}, PAL)
+    assert ini.read_bytes() == original
+
+
 def test_parse_closed_outer_paren_with_nested_and_quoted_parens(tmp_path):
     ini = tmp_path / "s.ini"
     ini.write_text('[/Script/X.Y]\nOptionSettings=(A=1,B=(Steam,Xbox),C="a)b")\n', encoding="utf-8")

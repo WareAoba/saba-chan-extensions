@@ -30,12 +30,10 @@ def _read_text(ini_path):
     with open(ini_path, "rb") as f:
         raw = f.read()
     if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
-        candidates = ["utf-16"]
-    elif raw.startswith(b"\xef\xbb\xbf"):
-        candidates = ["utf-8-sig"]
-    else:
-        candidates = ["utf-8", "cp949", locale.getpreferredencoding(False)]
-    for encoding in candidates + ["latin-1"]:
+        return raw.decode("utf-16"), "utf-16"
+    if raw.startswith(b"\xef\xbb\xbf"):
+        return raw.decode("utf-8-sig"), "utf-8-sig"
+    for encoding in ("utf-8", "cp949", locale.getpreferredencoding(False), "latin-1"):
         try:
             return raw.decode(encoding), encoding
         except (UnicodeDecodeError, LookupError):
@@ -65,33 +63,38 @@ def parse_option_settings(ini_path, section=None):
     Returns:
         dict of key-value pairs, or empty dict if file missing/unparseable.
     """
-    if not os.path.isfile(ini_path):
+    try:
+        return read_option_settings(ini_path, section)
+    except (OSError, ValueError):
         return {}
+
+
+def read_option_settings(ini_path, section=None):
+    """빈 파일·없는 설정은 빈 dict다. 읽기 실패는 OSError, 손상된 설정은 ValueError로 구분한다."""
     try:
         content, _ = _read_text(ini_path)
-        lines = content.splitlines()
-        _, found = _find_option_line(lines, _header(section) if section is not None else _first_option_header(lines))
-        body = _option_settings_body(lines[found]) if found is not None else None
-        if body is None:
-            return {}
-        return {key: value for key, (value, _) in _split_option_settings(body).items()}
-    except OSError:
+    except FileNotFoundError:
         return {}
+    lines = content.splitlines(keepends=True)
+    header = _header(section) if section is not None else _first_option_header(lines)
+    _, found = _find_option_line(lines, header)
+    if found is None:
+        return {}
+    return {key: value for key, (value, _) in _parse_line(lines[found]).items()}
 
 
-def _option_settings_body(text):
-    """`OptionSettings=(...)` 줄의 바깥 괄호 안쪽. 괄호·따옴표를 따라 제대로 닫힌 경우만 받고,
-    닫는 괄호가 없거나 짝이 안 맞으면 None (읽을 수 없음 — 일부만 읽어 손상을 놓치지 않는다)."""
-    m = re.search(r"OptionSettings=\(", text)
-    if not m:
-        return None
-    start = m.end() - 1
-    line_end = text.find("\n", start)
-    line = (text[:line_end] if line_end != -1 else text).rstrip("\r")
+_OPTION = re.compile(r"^\s*OptionSettings\s*=\s*")
+
+
+def _parse_line(line):
+    """한 줄 전체를 읽을 수 있어야 변경을 허용한다."""
+    start = _OPTION.match(line).end()
+    if not line.startswith("(", start):
+        raise ValueError("Missing OptionSettings group")
     end = _group_end(line, start)
-    if end > len(line):
-        return None
-    return line[start + 1:end - 1]
+    if end > len(line) or line[end:].strip():
+        raise ValueError("Invalid OptionSettings group")
+    return _split_option_settings(line[start + 1:end - 1].strip())
 
 
 def _split_option_settings(raw):
@@ -100,10 +103,12 @@ def _split_option_settings(raw):
     i = 0
     while i < len(raw):
         eq = raw.find("=", i)
-        if eq == -1:
-            break
         key = raw[i:eq].strip()
+        if eq < 0 or not key or "," in key or key in props:
+            raise ValueError("Invalid or repeated OptionSettings key")
         i = eq + 1
+        while i < len(raw) and raw[i].isspace():
+            i += 1
         if i < len(raw) and raw[i] == '"':
             # Quoted value — \" 와 \\ 만 이스케이프다. 그 밖의 \n·C:\Saves 등은 백슬래시를 남긴다
             start = i
@@ -119,24 +124,26 @@ def _split_option_settings(raw):
             value = "".join(chars)
             i += 1  # 닫는 따옴표
             token = raw[start:i]
-            if i < len(raw) and raw[i] == ',':
-                i += 1
         elif i < len(raw) and raw[i] == '(':
             # Parenthesized value like CrossplayPlatforms=(Steam,Xbox)
             start = i
-            i = min(_group_end(raw, start), len(raw))
+            i = _group_end(raw, start)
+            if i > len(raw):
+                raise ValueError("Unclosed OptionSettings value")
             value = token = raw[start:i]
-            if i < len(raw) and raw[i] == ',':
-                i += 1
         else:
             comma = raw.find(",", i)
-            if comma == -1:
-                value = raw[i:].strip()
-                i = len(raw)
-            else:
-                value = raw[i:comma].strip()
-                i = comma + 1
-            token = value
+            end = len(raw) if comma < 0 else comma
+            value = token = raw[i:end].strip()
+            if "=" in value or '"' in value:
+                raise ValueError("Missing OptionSettings separator")
+            i = end
+        while i < len(raw) and raw[i].isspace():
+            i += 1
+        if i < len(raw):
+            if raw[i] != ",":
+                raise ValueError("Missing OptionSettings separator")
+            i += 1
         props[key] = (value, token)
     return props
 
@@ -226,7 +233,7 @@ def _first_option_header(lines):
     for line in lines:
         if line.lstrip().startswith("["):
             header = line.strip()
-        elif line.lstrip().startswith("OptionSettings="):
+        elif _OPTION.match(line):
             return header
     return None
 
@@ -235,31 +242,37 @@ def _find_option_line(lines, header):
     """(*header* 줄 위치, 그 섹션의 OptionSettings 줄 위치). 섹션이 없으면 (None, None), 줄이 없으면 (헤더, None)."""
     if header is None:
         return None, None
-    start = next((i for i, line in enumerate(lines) if line.strip() == header), None)
-    if start is None:
-        return None, None
-    end = next(
-        (i for i in range(start + 1, len(lines)) if lines[i].lstrip().startswith("[")),
-        len(lines),
-    )
-    return start, next((i for i in range(start + 1, end) if lines[i].lstrip().startswith("OptionSettings=")), None)
+    start = found = None
+    active = False
+    for i, line in enumerate(lines):
+        if line.lstrip().startswith("["):
+            active = line.strip() == header
+            if active and start is None:
+                start = i
+        elif active and _OPTION.match(line):
+            if found is not None:
+                raise ValueError("Multiple OptionSettings lines in one section")
+            found = i
+    return start, found
 
 
-def _merge_option_settings(lines, header, option_line):
-    """*header* 섹션의 OptionSettings 줄만 교체한다. 다른 섹션·주석·키는 유지한다.
-
-    섹션이 없으면 끝에 추가하고, 섹션에 OptionSettings가 없으면 헤더 바로 뒤에 넣는다.
-    """
-    start, found = _find_option_line(lines, header)
-    if start is None:
-        if lines and lines[-1].strip():
-            lines.append("")
-        return lines + [header, option_line]
+def _merge_option_settings(lines, header, start, found, option_line):
+    """지정한 한 줄만 교체한다. 섹션 또는 설정이 없을 때만 새 줄을 추가한다."""
     if found is not None:
-        lines[found] = option_line
-        return lines
-    lines.insert(start + 1, option_line)
-    return lines
+        line = lines[found]
+        indent = line[:len(line) - len(line.lstrip())]
+        lines[found] = indent + option_line + line[len(line.rstrip("\r\n")):]
+    else:
+        newline = next((m.group() for line in lines if (m := re.search(r"\r\n?|\n", line))), "\n")
+        if start is None:
+            if lines and lines[-1].strip():
+                lines.append(newline)
+            lines.extend((header + newline, option_line + newline))
+        else:
+            if not lines[start].endswith(("\r", "\n")):
+                lines[start] += newline
+            lines.insert(start + 1, option_line + newline)
+    return "".join(lines)
 
 
 def write_option_settings(ini_path, props, section=None, quoted_keys=(), bare_keys=()):
@@ -292,26 +305,22 @@ def write_option_settings(ini_path, props, section=None, quoted_keys=(), bare_ke
             os.replace(backup, ini_path)
         lines = []
         encoding = "utf-8"
-        newline = "\n"
+        content = ""
         if os.path.isfile(ini_path):
             # 원래 인코딩(BOM 포함)과 줄바꿈을 따른다 (새 파일은 UTF-8, LF)
             content, encoding = _read_text(ini_path)
-            if "\r\n" in content:
-                newline = "\r\n"
-            lines = content.splitlines()
+            lines = content.splitlines(keepends=True)
         if header is None:
             header = _first_option_header(lines)
             if header is None:
                 print("[ue4_ini] write refused: no section given and no OptionSettings line in the file", file=sys.stderr)
                 return False
-        original = {}
-        _, found = _find_option_line(lines, header)
-        body = _option_settings_body(lines[found]) if found is not None else None
-        if body is not None:
-            original = _split_option_settings(body)
+        start, found = _find_option_line(lines, header)
+        original = _parse_line(lines[found]) if found is not None else {}
         option_line = _format_option_settings(props, quoted_keys, bare_keys, original)
-        lines = _merge_option_settings(lines, header, option_line)
-        text = newline.join(lines) + newline
+        text = _merge_option_settings(lines, header, start, found, option_line)
+        if text == content:
+            return True
         try:
             data = text.encode(encoding)
         except UnicodeEncodeError:
@@ -320,6 +329,9 @@ def write_option_settings(ini_path, props, section=None, quoted_keys=(), bare_ke
         # 같은 폴더 임시 파일에 쓰고 원래 권한을 지켜 바꾼다 (폴더가 없으면 만든다)
         atomic_write(ini_path, data)
         return True
+    except ValueError:
+        print("[ue4_ini] write refused: unreadable OptionSettings", file=sys.stderr)
+        return False
     except OSError as e:
         # 경로 없이 까닭(오류 번호)만 남긴다: 호출한 모듈은 실패만 알린다
         print(f"[ue4_ini] write failed: errno={e.errno} winerror={getattr(e, 'winerror', None)}", file=sys.stderr)
