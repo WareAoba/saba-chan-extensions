@@ -18,5 +18,5 @@
   "author": "WareAoba",
   "min_app_version": "0.1.14-beta.2",
   "dependencies": {},
-  "permissions": { "network": true, "native_code": true, "spawn_process": true }
+  "permissions": { "network": true, "native_code": true }
 }

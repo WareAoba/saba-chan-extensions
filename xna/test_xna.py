@@ -63,6 +63,26 @@ def test_legacy_server_recovers_directx_once_without_replacing_xna(tmp_path, mon
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows cabinet reader")
+def test_directx_cabinets_need_no_child_process(tmp_path, monkeypatch):
+    import subprocess
+    from pathlib import Path
+
+    makecab = Path(os.environ["SystemRoot"]) / "System32" / "makecab.exe"
+    files, expected = {}, {}
+    for key, name, _ in xna_mod.DIRECTX_FILES:
+        expected[name] = name.encode() * 64
+        (tmp_path / name).write_bytes(expected[name])
+        subprocess.run([makecab, "/D", "CompressionType=LZX", name, name + ".cab"],
+                       cwd=tmp_path, check=True, capture_output=True, timeout=10)
+        files[key] = (tmp_path / (name + ".cab")).read_bytes()
+    server = tmp_path / "서버 파일"
+    server.mkdir()
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **kw: pytest.fail("격리된 서버에서 외부 프로그램 실행"))
+    assert xna_mod._directx_files(files, server) == expected
+    assert not list(server.iterdir())
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows cabinet reader")
 def test_broken_directx_cabinet_leaves_no_partial_files(tmp_path, monkeypatch):
     monkeypatch.setattr(xna_mod, "_msi_cabinet", lambda data: b"")
     monkeypatch.setattr(xna_mod, "_cab_files", lambda cab: {key: b"broken" for key, _, _ in xna_mod.FILES})
