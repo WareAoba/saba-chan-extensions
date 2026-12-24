@@ -23,10 +23,9 @@ import hashlib
 import http.client
 import os
 import struct
-import subprocess
 import tempfile
-import uuid
 import zlib
+from contextlib import ExitStack
 from pathlib import Path
 
 from daemon_rcon import ChecksumMismatch, atomic_write, download, extension_data_dir
@@ -176,31 +175,49 @@ def _cab_files(cab: bytes) -> dict[str, bytes]:
 
 
 def _directx_files(files: dict[str, bytes], work_dir: Path) -> dict[str, bytes]:
-    """Use Windows' cabinet reader for LZX. No Windows Installer service or system installation."""
+    """Read the LZX cabinets in-process. Windows AppContainer cannot start expand.exe."""
     import ctypes
+    from ctypes import wintypes as wt
 
-    system = ctypes.create_unicode_buffer(260)
-    if not 0 < ctypes.WinDLL("kernel32").GetSystemDirectoryW(system, len(system)) < len(system):
-        raise OSError("GetSystemDirectoryW")
-    expand = Path(system.value) / "expand.exe"
-    # Inherit the server folder permissions (mkdtemp restricts them on Windows with Python 3.13).
-    scratch = work_dir / (".xna-" + uuid.uuid4().hex)
-    scratch.mkdir()
-    cab = scratch / "runtime.cab"
-    result = {}
-    try:
+    class FileInCabinet(ctypes.Structure):  # FILE_IN_CABINET_INFO_W in setupapi.h
+        _fields_ = [("name", wt.LPCWSTR), ("size", wt.DWORD), ("error", wt.DWORD),
+                    ("date", wt.WORD), ("time", wt.WORD), ("attributes", wt.WORD),
+                    ("target", wt.WCHAR * wt.MAX_PATH)]
+
+    callback = ctypes.WINFUNCTYPE(wt.UINT, wt.LPVOID, wt.UINT, wt.LPVOID, wt.LPVOID)
+    iterate = ctypes.WinDLL("setupapi.dll", use_last_error=True, winmode=0x800).SetupIterateCabinetW
+    iterate.argtypes = (wt.LPCWSTR, wt.DWORD, callback, wt.LPVOID)
+    iterate.restype = wt.BOOL
+
+    with ExitStack() as cleanup:
+        def temporary(suffix):
+            fd, path = tempfile.mkstemp(prefix=".xna-", suffix=suffix, dir=work_dir)
+            os.close(fd)
+            cleanup.callback(Path(path).unlink, missing_ok=True)
+            return path
+
+        cab = temporary(".cab")
+        dest = temporary(".tmp")
+        if len(dest.encode("utf-16-le")) >= wt.MAX_PATH * 2:
+            raise OSError("MAX_PATH")
+
+        @callback
+        def extract(_, notification, param, unused):
+            if notification == 0x11:  # SPFILENOTIFY_FILEINCABINET
+                entry = FileInCabinet.from_address(param)
+                if entry.name.casefold() != name.casefold():
+                    return 2  # FILEOP_SKIP
+                entry.target = dest
+                return 1  # FILEOP_DOIT
+            return 0  # NO_ERROR
+
+        result = {}
         for key, name, _ in DIRECTX_FILES:
-            cab.write_bytes(files[key])
-            subprocess.run([expand, cab, "-F:" + name, scratch], cwd=scratch, check=True, timeout=30,
-                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                           creationflags=subprocess.CREATE_NO_WINDOW)
-            result[name] = (scratch / name).read_bytes()
+            Path(cab).write_bytes(files[key])
+            if not iterate(cab, 0, extract, None):
+                raise ctypes.WinError(ctypes.get_last_error())
+            result[name] = Path(dest).read_bytes()
         return result
-    finally:
-        cab.unlink(missing_ok=True)
-        for _, name, _ in DIRECTX_FILES:
-            (scratch / name).unlink(missing_ok=True)
-        scratch.rmdir()
 
 
 def files_from_msi(data: bytes, work_dir: Path) -> dict[str, bytes]:
@@ -210,9 +227,8 @@ def files_from_msi(data: bytes, work_dir: Path) -> dict[str, bytes]:
         result = {name: files[key] for key, name, _ in FRAMEWORK_FILES}
         result.update(_directx_files(files, work_dir))
         return result
-    except (OSError, subprocess.SubprocessError) as e:
-        reason = _reason(e) if isinstance(e, OSError) else type(e).__name__
-        raise XnaError("bad_installer", i18n.t("errors.bad_installer", error=reason)) from None
+    except OSError as e:
+        raise XnaError("bad_installer", i18n.t("errors.bad_installer", error=_reason(e))) from None
     except (ValueError, struct.error, KeyError, IndexError, zlib.error) as e:
         raise XnaError("bad_installer", i18n.t("errors.bad_installer", error=repr(e))) from None
 
