@@ -493,6 +493,18 @@ def test_install_does_not_report_success_for_a_silent_or_failed_job(fake_steamcm
     assert not result["success"]
 
 
+@pytest.mark.parametrize("output, success", [
+    (b"\x1b[0mSuccess! App '380870' fully installed.\n\x1b[0mUnloading Steam API...", True),
+    (b"\x1b[0mSuccess! App '380870' already up to date.\x1b[0m\n", True),
+    (b"\x1b[0mSuccess! App '999' fully installed.\n", False),
+    (b"\x1b[1;31mERROR! Failed to install app '380870'\nSuccess! App '380870' fully installed.\n", False),
+])
+def test_install_reads_linux_steamcmd_status_with_terminal_colors(fake_steamcmd, output, success):
+    install_with, _ = fake_steamcmd
+    result, _ = install_with(_FakeProc(output))
+    assert result["success"] is success
+
+
 def test_install_passes_beta_as_separate_argv_tokens(fake_steamcmd):
     install_with, calls = fake_steamcmd
     proc = _FakeProc(b"Success! App '380870' fully installed.\n")

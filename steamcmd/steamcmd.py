@@ -503,6 +503,8 @@ class SteamCMD:
             returncode = proc.returncode
 
             # SteamCMD는 실패해도 0으로 끝날 수 있다. 다른 앱의 완료 줄도 근거가 될 수 없다.
+            # Linux SteamCMD는 파일로 받은 출력에도 상태 줄 앞에 색상 제어 문자를 붙인다.
+            stdout = re.sub(r"\x1b\[[0-9;]*m", "", stdout)
             completed = re.search(rf"(?im)^\s*Success! App '{app_id}' (?:fully installed|already up to date)\.?\s*$", stdout)
             if returncode == 0 and completed and not re.search(r"(?im)^\s*ERROR!", stdout):
                 branch = beta or "public"
