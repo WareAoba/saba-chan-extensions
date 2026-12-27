@@ -21,6 +21,9 @@
     "no_buildid": "O SteamCMD não retornou o número da build do branch '{{branch}}'",
     "app_info_empty": "Sem informações do aplicativo do SteamCMD",
     "app_info_failed": "Falha ao ler as informações do aplicativo do SteamCMD: {{error}}",
-    "app_id_required": "ID de aplicativo do Steam ausente"
+    "app_id_required": "ID de aplicativo do Steam ausente",
+    "install_mismatch": "A versão ou ramificação instalada difere da ramificação solicitada {{branch}}.",
+    "install_unverified": "Não foi possível verificar a instalação da ramificação {{branch}}.",
+    "install_failed": "Falha ao instalar o SteamCMD ({{error}})"
   }
 }

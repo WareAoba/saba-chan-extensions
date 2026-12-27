@@ -21,6 +21,9 @@
     "no_buildid": "SteamCMD が '{{branch}}' ブランチのビルド番号を返しませんでした",
     "app_info_empty": "SteamCMD のアプリ情報なし",
     "app_info_failed": "SteamCMD のアプリ情報の読み込み失敗: {{error}}",
-    "app_id_required": "Steam アプリ ID なし"
+    "app_id_required": "Steam アプリ ID なし",
+    "install_mismatch": "インストールしたビルドまたはブランチが指定した {{branch}} と異なります。",
+    "install_unverified": "{{branch}} のインストール結果を確認できません。",
+    "install_failed": "SteamCMD のインストールに失敗しました ({{error}})"
   }
 }

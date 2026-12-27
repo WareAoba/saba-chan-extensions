@@ -21,6 +21,9 @@
     "no_buildid": "SteamCMD 未返回“{{branch}}”分支的构建号",
     "app_info_empty": "没有 SteamCMD 应用信息",
     "app_info_failed": "读取 SteamCMD 应用信息失败:{{error}}",
-    "app_id_required": "没有 Steam 应用 ID"
+    "app_id_required": "没有 Steam 应用 ID",
+    "install_mismatch": "安装的版本或分支与请求的 {{branch}} 不符。",
+    "install_unverified": "无法验证 {{branch}} 分支的安装结果。",
+    "install_failed": "SteamCMD 安装失败 ({{error}})"
   }
 }

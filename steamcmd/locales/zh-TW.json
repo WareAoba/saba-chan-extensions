@@ -21,6 +21,9 @@
     "no_buildid": "SteamCMD 未回傳分支「{{branch}}」的組建編號",
     "app_info_empty": "SteamCMD 無應用程式資訊",
     "app_info_failed": "讀取 SteamCMD 應用程式資訊失敗：{{error}}",
-    "app_id_required": "無 Steam 應用程式 ID"
+    "app_id_required": "無 Steam 應用程式 ID",
+    "install_mismatch": "安裝的版本或分支與指定的 {{branch}} 不符。",
+    "install_unverified": "無法驗證 {{branch}} 分支的安裝結果。",
+    "install_failed": "SteamCMD 安裝失敗 ({{error}})"
   }
 }

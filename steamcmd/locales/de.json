@@ -21,6 +21,9 @@
     "no_buildid": "SteamCMD hat keine Build-Nummer für den Zweig '{{branch}}' geliefert",
     "app_info_empty": "Keine App-Informationen von SteamCMD",
     "app_info_failed": "Lesen der App-Informationen aus SteamCMD fehlgeschlagen: {{error}}",
-    "app_id_required": "Steam-App-ID fehlt"
+    "app_id_required": "Steam-App-ID fehlt",
+    "install_mismatch": "Der installierte Build oder Zweig entspricht nicht dem angeforderten Zweig {{branch}}.",
+    "install_unverified": "Installation für den Zweig {{branch}} konnte nicht überprüft werden.",
+    "install_failed": "SteamCMD-Installation fehlgeschlagen ({{error}})"
   }
 }
