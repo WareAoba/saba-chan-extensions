@@ -21,6 +21,9 @@
     "no_buildid": "SteamCMD n'a pas indiqué le numéro de build de la branche '{{branch}}'",
     "app_info_empty": "Aucune information d'application de SteamCMD",
     "app_info_failed": "Échec de la lecture des informations d'application de SteamCMD : {{error}}",
-    "app_id_required": "ID d'application Steam manquant"
+    "app_id_required": "ID d'application Steam manquant",
+    "install_mismatch": "La version ou la branche installée ne correspond pas à la branche {{branch}}.",
+    "install_unverified": "Impossible de vérifier l’installation de la branche {{branch}}.",
+    "install_failed": "Échec de l’installation de SteamCMD ({{error}})"
   }
 }

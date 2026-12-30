@@ -30,7 +30,7 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
-from daemon_rcon import atomic_write, download, extension_data_dir, force_kill, progress, run_lifecycle, safe_extract
+from daemon_rcon import download, extension_data_dir, force_kill, progress, run_lifecycle, safe_extract
 from i18n import I18n
 
 i18n = I18n(os.path.dirname(os.path.abspath(__file__)))
@@ -134,6 +134,8 @@ def _fully_installed(install_dir: str, app_id: int) -> bool:
         return False
     m = re.search(r'"StateFlags"\s+"(\d+)"', content)
     if not m:
+        return False
+    if not re.search(rf'"appid"\s+"{app_id}"', content, re.I):
         return False
     flags = int(m.group(1))
     return bool(flags & 4) and not flags & (1 | 32 | 128 | 256 | 512 | 1024)
@@ -500,15 +502,41 @@ class SteamCMD:
 
             returncode = proc.returncode
 
-            if returncode == 0 or "Success! App" in stdout:
+            # SteamCMD는 실패해도 0으로 끝날 수 있다. 다른 앱의 완료 줄도 근거가 될 수 없다.
+            # Linux SteamCMD는 파일로 받은 출력에도 상태 줄 앞에 색상 제어 문자를 붙인다.
+            stdout = re.sub(r"\x1b\[[0-9;]*m", "", stdout)
+            completed = re.search(rf"(?im)^\s*Success! App '{app_id}' (?:fully installed|already up to date)\.?\s*$", stdout)
+            if returncode == 0 and completed and not re.search(r"(?im)^\s*ERROR!", stdout):
+                branch = beta or "public"
+                remaining = 60 if deadline is None else min(60, max(0, deadline - time.monotonic()))
+                check = self.check_update(app_id, install_dir, branch=branch, timeout=remaining)
+                local, remote = check["local_buildid"], check["remote_buildid"]
+                mounted = check["local_branch"]
+                # appmanifest는 Steam 소유다. 내려받은 빌드와 요청한 브랜치를 대조만 한다.
+                if not _fully_installed(str(install_dir), app_id) or not mounted or not local:
+                    verdict = "unverified"
+                elif mounted != branch or (remote and local != remote):
+                    verdict = "mismatch"
+                elif not remote:
+                    verdict = "unverified"
+                else:
+                    verdict = "matched"
+                evidence = {
+                    "requested_branch": branch, "local_branch": mounted, "local_buildid": local,
+                    "remote_buildid": remote, "verification": verdict,
+                }
+                if verdict != "matched":
+                    _log(f"SteamCMD verification for app {app_id}: {evidence}")
+                    return {
+                        **evidence, "success": False, "install_dir": None, "app_id": app_id,
+                        "error_code": f"install_{verdict}",
+                        "message": i18n.t(f"errors.install_{verdict}", branch=branch),
+                    }
                 progress(100, i18n.t("messages.installed"))
                 _log(f"SteamCMD install completed for app {app_id}")
 
-                # SteamCMD validate는 파일 검증만 하고 appmanifest의 buildid를
-                # 교정하지 않을 수 있음. 설치한 브랜치의 원격 buildid로 manifest를 갱신.
-                self._fix_local_buildid(app_id, install_dir, branch=beta or "public")
-
                 return {
+                    **evidence,
                     "success": True,
                     "message": i18n.t("messages.install_done", app_id=app_id, install_dir=install_dir),
                     "install_dir": str(install_dir),
@@ -557,60 +585,6 @@ class SteamCMD:
         args.append("+quit")
         return args
 
-    # ── Buildid Fixup ────────────────────────────────────────
-
-    def _fix_local_buildid(
-        self,
-        app_id: int,
-        install_dir: str | Path,
-        *,
-        branch: str = "public",
-    ) -> None:
-        """Install/update 성공 후 appmanifest의 buildid를 원격 값으로 교정.
-
-        SteamCMD ``+app_update validate``는 파일 무결성만 확인하고
-        appmanifest의 ``buildid`` 필드를 교정하지 않는 경우가 있다.
-        원격 ``app_info_print``에서 *branch* 의 buildid를 가져와 manifest에 기록한다.
-
-        서버 설치 디렉터리 내부(``<install_dir>/steamapps``)의 manifest만 고친다.
-        Steam 클라이언트 라이브러리의 manifest는 Steam 클라이언트 소유이므로 건드리지 않는다.
-        """
-        try:
-            raw = self._app_info_print(app_id)
-            if not raw:
-                _log(f"Cannot fix buildid: app_info_print returned no data for {app_id}")
-                return
-
-            remote_buildid = parse_remote_buildid(raw, branch=branch)
-            if not remote_buildid:
-                _log(f"Cannot fix buildid: remote buildid not found for app {app_id}")
-                return
-
-            manifest_path = Path(install_dir) / "steamapps" / f"appmanifest_{app_id}.acf"
-            if not manifest_path.exists():
-                _log(f"Cannot fix buildid: manifest not found for app {app_id} under {install_dir}")
-                return
-
-            content = manifest_path.read_text(encoding="utf-8", errors="replace")
-            match = re.search(r'"buildid"\s+"(\d+)"', content)
-            local_buildid = match.group(1) if match else None
-
-            if local_buildid == remote_buildid:
-                return  # 이미 올바름
-
-            # buildid 교체
-            new_content = re.sub(
-                r'("buildid"\s+")(\d+)(")',
-                rf'\g<1>{remote_buildid}\3',
-                content,
-            )
-            # 다 쓴 뒤 바꾼다: 쓰다 끊겨도 manifest가 잘린 채 남지 않게
-            atomic_write(manifest_path, new_content.encode("utf-8"))
-            _log(f"Fixed buildid for app {app_id}: {local_buildid} → {remote_buildid}")
-
-        except Exception as e:
-            _log(f"Failed to fix buildid for app {app_id}: {e}")
-
     # ── Update Check (buildid comparison) ────────────────────
 
     def check_update(
@@ -619,6 +593,7 @@ class SteamCMD:
         install_dir: str | Path,
         *,
         branch: str = "public",
+        timeout: float = 60,
     ) -> dict[str, Any]:
         """Check if a Steam game server has an update available.
 
@@ -642,7 +617,7 @@ class SteamCMD:
 
         if self.available:
             try:
-                raw = self._app_info_print(app_id)
+                raw = self._app_info_print(app_id, timeout=timeout) if timeout > 0 else None
                 if raw:
                     remote = parse_remote_buildid(raw, branch=branch)
                     remote_time = parse_remote_build_time(raw, branch=branch)
@@ -661,7 +636,7 @@ class SteamCMD:
         update_available = False
         if local and remote and local_branch is not None and local_branch != branch:
             # 다른 브랜치로 바꾸면 buildid의 크고 작음과 상관없이 받아야 한다
-            update_available = local != remote
+            update_available = True
         elif local and remote:
             # buildid는 단조 증가하는 숫자다. 단순 != 비교는 사용자가 Steam
             # 클라이언트로 먼저 업데이트해 로컬이 더 최신이 된 경우(steamcmd의
@@ -690,7 +665,7 @@ class SteamCMD:
             result["error"] = failure
         return result
 
-    def _app_info_print(self, app_id: int) -> Optional[str]:
+    def _app_info_print(self, app_id: int, *, timeout: float = 60) -> Optional[str]:
         """Run ``steamcmd +app_info_update 1 +app_info_print <appid> +quit``.
 
         Returns the raw stdout text, or None on failure. SteamCMD가 0이 아닌 코드로 끝나고 출력에 빌드 번호도 없으면
@@ -714,7 +689,7 @@ class SteamCMD:
                 capture_output=True,
                 encoding="utf-8",
                 errors="replace",
-                timeout=60,
+                timeout=timeout,
                 creationflags=_creation_flags(),
             )
         except Exception as e:
@@ -825,9 +800,9 @@ def get_local_branch(install_dir: str, app_id: int) -> Optional[str]:
         return None
     # MountedConfig(실제로 받은 것)가 UserConfig(요청한 것)보다 정확하다
     for block in ("MountedConfig", "UserConfig"):
-        m = re.search(rf'"{block}"\s*\{{([^}}]*)\}}', content)
+        m = re.search(rf'"{block}"\s*\{{([^}}]*)\}}', content, re.I)
         if m:
-            key = re.search(r'"BetaKey"\s+"([^"]*)"', m.group(1))
+            key = re.search(r'"BetaKey"\s+"([^"]*)"', m.group(1), re.I)
             if key:
                 return key.group(1) or "public"
     return "public"

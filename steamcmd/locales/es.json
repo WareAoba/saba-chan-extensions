@@ -21,6 +21,9 @@
     "no_buildid": "SteamCMD no devolvió el número de compilación de la rama '{{branch}}'",
     "app_info_empty": "Sin información de la aplicación de SteamCMD",
     "app_info_failed": "Error al leer la información de la aplicación de SteamCMD: {{error}}",
-    "app_id_required": "Falta el ID de aplicación de Steam"
+    "app_id_required": "Falta el ID de aplicación de Steam",
+    "install_mismatch": "La versión o rama instalada no coincide con la rama solicitada {{branch}}.",
+    "install_unverified": "No se pudo verificar la instalación de la rama {{branch}}.",
+    "install_failed": "Error al instalar SteamCMD ({{error}})"
   }
 }
