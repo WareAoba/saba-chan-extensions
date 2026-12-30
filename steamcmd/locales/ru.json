@@ -21,6 +21,9 @@
     "no_buildid": "SteamCMD не вернул номер сборки для ветки '{{branch}}'",
     "app_info_empty": "Нет сведений о приложении от SteamCMD",
     "app_info_failed": "Не удалось прочитать сведения о приложении от SteamCMD: {{error}}",
-    "app_id_required": "Нет ID приложения Steam"
+    "app_id_required": "Нет ID приложения Steam",
+    "install_mismatch": "Установленная сборка или ветка отличается от запрошенной ветки {{branch}}.",
+    "install_unverified": "Не удалось проверить установку ветки {{branch}}.",
+    "install_failed": "Ошибка установки SteamCMD ({{error}})"
   }
 }

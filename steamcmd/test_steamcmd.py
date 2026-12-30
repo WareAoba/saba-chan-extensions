@@ -309,109 +309,6 @@ def test_check_update_reads_the_app_from_the_module_install_values(tmp_path):
     assert "update_available" in result
 
 
-def test_fix_local_buildid_corrects_manifest(tmp_path):
-    """_fix_local_buildid가 appmanifest의 buildid를 원격 값으로 교정한다."""
-    from unittest.mock import patch
-    from extensions.steamcmd.steamcmd import SteamCMD, get_local_buildid
-
-    # 가짜 appmanifest 생성 (잘못된 buildid)
-    steamapps = tmp_path / "steamapps"
-    steamapps.mkdir()
-    manifest = steamapps / "appmanifest_2394010.acf"
-    manifest.write_text(
-        '"AppState"\n'
-        '{\n'
-        '\t"appid"\t\t"2394010"\n'
-        '\t"buildid"\t\t"00000001"\n'
-        '\t"name"\t\t"Palworld Dedicated Server"\n'
-        '}\n'
-    )
-
-    assert get_local_buildid(str(tmp_path), 2394010) == "00000001"
-
-    # 원격 buildid 모킹
-    fake_remote = '''
- Depots
-   branches
-     public
-       buildid: 21879679
-'''
-    steam = SteamCMD(explicit_path="/fake/steamcmd")
-    with patch.object(steam, '_app_info_print', return_value=fake_remote):
-        with patch.object(type(steam), 'available', new_callable=lambda: property(lambda self: True)):
-            steam._fix_local_buildid(2394010, str(tmp_path))
-
-    # buildid가 교정되었는지 확인
-    assert get_local_buildid(str(tmp_path), 2394010) == "21879679"
-
-
-def test_fix_local_buildid_skips_when_already_correct(tmp_path):
-    """buildid가 이미 올바르면 _fix_local_buildid가 파일을 수정하지 않는다."""
-    from unittest.mock import patch
-    from extensions.steamcmd.steamcmd import SteamCMD
-
-    steamapps = tmp_path / "steamapps"
-    steamapps.mkdir()
-    manifest = steamapps / "appmanifest_2394010.acf"
-    original_content = (
-        '"AppState"\n'
-        '{\n'
-        '\t"appid"\t\t"2394010"\n'
-        '\t"buildid"\t\t"21879679"\n'
-        '}\n'
-    )
-    manifest.write_text(original_content)
-
-    fake_remote = '''
- Depots
-   branches
-     public
-       buildid: 21879679
-'''
-    steam = SteamCMD(explicit_path="/fake/steamcmd")
-    with patch.object(steam, '_app_info_print', return_value=fake_remote):
-        with patch.object(type(steam), 'available', new_callable=lambda: property(lambda self: True)):
-            steam._fix_local_buildid(2394010, str(tmp_path))
-
-    # 내용이 변경되지 않아야 함
-    assert manifest.read_text() == original_content
-
-
-def test_fix_local_buildid_steam_library_layout(tmp_path):
-    """Steam 클라이언트 라이브러리의 appmanifest는 Steam 클라이언트 소유다.
-
-    install_dir이 <library>/steamapps/common/<Game>이어도 _fix_local_buildid는
-    라이브러리 레벨 manifest를 다시 쓰지 않는다 (서버 설치 디렉터리 내부만 교정).
-    """
-    from unittest.mock import patch
-    from extensions.steamcmd.steamcmd import SteamCMD, get_local_buildid
-
-    library = tmp_path / "SteamLibrary"
-    game_dir = library / "steamapps" / "common" / "PalServer"
-    game_dir.mkdir(parents=True)
-    manifest = library / "steamapps" / "appmanifest_2394010.acf"
-    manifest.write_text(
-        '"AppState"\n'
-        '{\n'
-        '\t"appid"\t\t"2394010"\n'
-        '\t"buildid"\t\t"00000001"\n'
-        '}\n'
-    )
-
-    fake_remote = '''
- Depots
-   branches
-     public
-       buildid: 21879679
-'''
-    steam = SteamCMD(explicit_path="/fake/steamcmd")
-    with patch.object(steam, '_app_info_print', return_value=fake_remote):
-        with patch.object(type(steam), 'available', new_callable=lambda: property(lambda self: True)):
-            steam._fix_local_buildid(2394010, str(game_dir))
-
-    assert get_local_buildid(str(game_dir), 2394010) == "00000001"
-
-
 def test_check_update_local_newer_than_remote(tmp_path):
     """로컬 buildid가 원격보다 최신이면(예: Steam 클라이언트로 먼저 업데이트,
     steamcmd 캐시가 낡음) 업데이트 필요로 오판하지 않아야 한다."""
@@ -499,29 +396,10 @@ def test_check_update_offline_reports_local_only(tmp_path):
     assert result["update_available"] is False
 
 
-def test_fix_local_buildid_uses_requested_branch(tmp_path):
-    """베타 설치는 public이 아니라 해당 브랜치 buildid로 manifest를 교정한다."""
-    steamapps = tmp_path / "steamapps"
-    steamapps.mkdir()
-    manifest = steamapps / "appmanifest_380870.acf"
-    manifest.write_text('"AppState"\n{\n\t"buildid"\t\t"1"\n}\n')
-    raw = """
-   branches
-     public
-       buildid: 100
-     unstable
-       buildid: 200
-"""
-    steam = SteamCMD(explicit_path=str(tmp_path / "steamcmd.exe"))
-    with patch.object(steam, "_app_info_print", return_value=raw):
-        steam._fix_local_buildid(380870, tmp_path, branch="unstable")
-    assert steamcmd_mod.get_local_buildid(str(tmp_path), 380870) == "200"
-
-
 class _FakeProc:
     """steamcmd 프로세스 대역. finish_after회 poll 후 종료한다 (None이면 종료 안 함)."""
 
-    def __init__(self, output=b"", returncode=0, finish_after=1):
+    def __init__(self, output=b"Success! App '380870' fully installed.\n", returncode=0, finish_after=1):
         self.stdout = io.BytesIO(output)
         self._returncode = returncode
         self._polls_left = finish_after
@@ -557,30 +435,87 @@ def fake_steamcmd(tmp_path, monkeypatch):
     monkeypatch.setattr(steamcmd_mod, "force_kill", lambda pid: (True, None))
     calls = []
 
-    def install_with(proc, **kwargs):
+    def install_with(proc, *, local="public", build="100", remote="100", state=4, **kwargs):
         def fake_popen(args, **popen_kwargs):
             calls.append((args, popen_kwargs))
             return proc
         monkeypatch.setattr(steamcmd_mod.subprocess, "Popen", fake_popen)
         steam = SteamCMD(explicit_path=str(exe))
-        with patch.object(SteamCMD, "_fix_local_buildid") as fix:
+        branch = kwargs.get("beta") or "public"
+        raw = f"branches\n  {branch}\n    buildid: {remote}\n" if remote else None
+        watch = steamcmd_mod._watch_install
+
+        def finish(*a):
+            result = watch(*a)
+            if local and result:
+                _installed_manifest(tmp_path, local, build, state)
+            return result
+
+        with patch.object(SteamCMD, "_app_info_print", return_value=raw) as info, \
+             patch.object(steamcmd_mod, "_watch_install", finish):
             result = steam.install(380870, tmp_path / "server", **kwargs)
-        return result, fix
+        return result, info
 
     return install_with, calls
+
+
+def _installed_manifest(tmp_path, branch, build, state=4):
+    path = tmp_path / "server" / "steamapps" / "appmanifest_380870.acf"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f'"AppState"\n{{\n"appid" "380870"\n"StateFlags" "{state}"\n"buildid" "{build}"\n'
+                    f'"UserConfig" {{ "BetaKey" "pre-release" }}\n"MountedConfig" {{ "betakey" "{branch}" }}\n}}\n')
+    return path
+
+
+@pytest.mark.parametrize("local,build,remote,state,verification", [
+    ("pre-release", "200", "200", 4, "matched"),
+    ("public", "200", "200", 4, "mismatch"),
+    ("pre-release", "100", "200", 4, "mismatch"),
+    ("pre-release", "200", None, 4, "unverified"),
+    ("pre-release", "200", "200", 1026, "unverified"),
+    (None, None, "200", 4, "unverified"),
+])
+def test_install_verifies_the_mounted_branch_and_never_rewrites_the_build(
+        fake_steamcmd, tmp_path, local, build, remote, state, verification):
+    install_with, _ = fake_steamcmd
+    result, _ = install_with(_FakeProc(), beta="pre-release", local=local, build=build, remote=remote, state=state)
+    assert result["verification"] == verification
+    assert result["success"] is (verification == "matched")
+    assert (result["local_branch"], result["local_buildid"], result["remote_buildid"]) == (local, build, remote)
+    assert steamcmd_mod.get_local_buildid(str(tmp_path / "server"), 380870) == build
+
+
+@pytest.mark.parametrize("output", [b"", b"ERROR! Failed to install app '380870'",
+                                    b"Success! App '999' fully installed."])
+def test_install_does_not_report_success_for_a_silent_or_failed_job(fake_steamcmd, output):
+    install_with, _ = fake_steamcmd
+    result, _ = install_with(_FakeProc(output))
+    assert not result["success"]
+
+
+@pytest.mark.parametrize("output, success", [
+    (b"\x1b[0mSuccess! App '380870' fully installed.\n\x1b[0mUnloading Steam API...", True),
+    (b"\x1b[0mSuccess! App '380870' already up to date.\x1b[0m\n", True),
+    (b"\x1b[0mSuccess! App '999' fully installed.\n", False),
+    (b"\x1b[1;31mERROR! Failed to install app '380870'\nSuccess! App '380870' fully installed.\n", False),
+])
+def test_install_reads_linux_steamcmd_status_with_terminal_colors(fake_steamcmd, output, success):
+    install_with, _ = fake_steamcmd
+    result, _ = install_with(_FakeProc(output))
+    assert result["success"] is success
 
 
 def test_install_passes_beta_as_separate_argv_tokens(fake_steamcmd):
     install_with, calls = fake_steamcmd
     proc = _FakeProc(b"Success! App '380870' fully installed.\n")
-    result, fix = install_with(proc, beta="unstable")
+    result, info = install_with(proc, beta="unstable", local="unstable")
     assert result["success"] is True
     args = calls[0][0]
     i = args.index("+app_update")
     assert args[i:i + 4] == ["+app_update", "380870", "-beta", "unstable"]
     assert not any(a.startswith("-beta ") for a in args)
-    # 베타 설치의 buildid 교정은 해당 브랜치 기준
-    assert fix.call_args.kwargs["branch"] == "unstable"
+    assert result["requested_branch"] == result["local_branch"] == "unstable"
+    info.assert_called_once()
 
 
 def test_install_uses_no_window_creation_flags(fake_steamcmd):
@@ -592,11 +527,11 @@ def test_install_uses_no_window_creation_flags(fake_steamcmd):
 def test_install_kills_steamcmd_on_timeout(fake_steamcmd):
     install_with, _ = fake_steamcmd
     proc = _FakeProc(finish_after=None)
-    result, fix = install_with(proc, timeout=0)
+    result, info = install_with(proc, timeout=0)
     assert proc.killed is True
     assert result["success"] is False
     assert "timed out" in result["message"]
-    fix.assert_not_called()
+    info.assert_not_called()
 
 
 @pytest.mark.skipif(not os.path.isdir("/proc"), reason="Linux 프로세스 트리(/proc)")
@@ -608,8 +543,7 @@ def test_install_timeout_ends_the_steamcmd_grandchild(tmp_path, monkeypatch):
     exe.write_text(f"#!/bin/sh\nsleep 30 &\necho $! > {pidfile}\nwait\n")
     exe.chmod(0o755)
     monkeypatch.setattr(steamcmd_mod, "_POLL_INTERVAL", 0.05)
-    with patch.object(SteamCMD, "_fix_local_buildid"):
-        result = SteamCMD(explicit_path=str(exe)).install(380870, tmp_path / "server", timeout=1)
+    result = SteamCMD(explicit_path=str(exe)).install(380870, tmp_path / "server", timeout=1)
     assert result["success"] is False
     grandchild = int(pidfile.read_text())
     for _ in range(100):
@@ -725,7 +659,8 @@ def test_install_retries_a_transient_exit_8_but_not_a_full_disk(tmp_path, monkey
         queue = list(procs)
         calls = []
         monkeypatch.setattr(steamcmd_mod.subprocess, "Popen", lambda args, **kw: calls.append(args) or queue.pop(0))
-        with patch.object(SteamCMD, "_fix_local_buildid"):
+        _installed_manifest(tmp_path, "public", "100")
+        with patch.object(SteamCMD, "_app_info_print", return_value="branches\n  public\n    buildid: 100\n"):
             return SteamCMD(explicit_path=str(exe)).install(380870, tmp_path / "server"), len(calls)
 
     banner = b"Redirecting stderr to 'logs/stderr.txt'\n" * 200
@@ -800,8 +735,7 @@ def test_install_limit_takes_off_only_the_bootstrap_time_actually_spent(fake_ste
         monkeypatch.setattr(steamcmd_mod, "safe_extract", lambda archive, dest: (dest / steamcmd_mod._EXE_NAME).write_text(""))
     steam.ensure_available()
     monkeypatch.setattr(steamcmd_mod.subprocess, "Popen", lambda *a, **k: _FakeProc(finish_after=None))
-    with patch.object(SteamCMD, "_fix_local_buildid"):
-        result = steam.install(380870, tmp_path / "server")
+    result = steam.install(380870, tmp_path / "server")
     assert result["success"] is False and "timed out" in result["message"]
     budget = steamcmd_mod._INSTALL_BUDGET
     assert budget - 20 <= clock[0] <= budget + 10
@@ -1279,3 +1213,10 @@ print(steam.path)
     assert all(run.returncode == 0 for run in runs)
     assert paths == [str(root / "steamcmd" / steamcmd_mod._EXE_NAME)] * 2
     assert log.read_text().split() == ["start", "end"]
+
+
+@pytest.mark.parametrize("code,success", [(0, True), (5, False)])
+def test_already_current_needs_a_successful_exit(fake_steamcmd, code, success):
+    install_with, _ = fake_steamcmd
+    result, _ = install_with(_FakeProc(b"Success! App '380870' already up to date.\n", returncode=code))
+    assert result["success"] is success

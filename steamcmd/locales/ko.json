@@ -21,6 +21,9 @@
     "no_buildid": "SteamCMD가 '{{branch}}' 브랜치의 빌드 번호를 돌려주지 않음",
     "app_info_empty": "SteamCMD 앱 정보 없음",
     "app_info_failed": "SteamCMD 앱 정보 읽기 실패: {{error}}",
-    "app_id_required": "Steam 앱 ID 없음"
+    "app_id_required": "Steam 앱 ID 없음",
+    "install_mismatch": "설치한 빌드 또는 채널이 요청한 {{branch}} 채널과 다릅니다.",
+    "install_unverified": "{{branch}} 채널의 설치 결과를 확인할 수 없습니다.",
+    "install_failed": "SteamCMD 설치 실패 ({{error}})"
   }
 }
